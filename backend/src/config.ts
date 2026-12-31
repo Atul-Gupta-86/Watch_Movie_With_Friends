@@ -54,7 +54,8 @@ export function loadConfig(): AppConfig {
     throw new Error("USER1_USERNAME and USER2_USERNAME must be distinct.");
   }
 
-  const port = Number(process.env.PORT ?? "8000");
+  const rawPort = (process.env.PORT ?? "").trim();
+  const port = rawPort ? Number(rawPort) : 8000;
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
     throw new Error("PORT must be a valid TCP port number.");
   }
