@@ -5,20 +5,24 @@ interface UseRoomSocketOptions {
   enabled: boolean;
   onMessage: (msg: ServerWsMessage) => void;
   onLocalOffline: () => void;
+  getCurrentTime?: () => number;
 }
 
 export function useRoomSocket({
   enabled,
   onMessage,
   onLocalOffline,
+  getCurrentTime,
 }: UseRoomSocketOptions) {
   const wsRef = useRef<WebSocket | null>(null);
   const onMessageRef = useRef(onMessage);
   const onLocalOfflineRef = useRef(onLocalOffline);
+  const getCurrentTimeRef = useRef(getCurrentTime);
   const [isConnected, setIsConnected] = useState(false);
 
   onMessageRef.current = onMessage;
   onLocalOfflineRef.current = onLocalOffline;
+  getCurrentTimeRef.current = getCurrentTime;
 
   const sendMessage = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -45,7 +49,12 @@ export function useRoomSocket({
         if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
         heartbeatTimer = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "heartbeat" }));
+            ws.send(
+              JSON.stringify({
+                type: "heartbeat",
+                currentTime: getCurrentTimeRef.current?.() ?? 0,
+              })
+            );
           }
         }, 2000);
       };

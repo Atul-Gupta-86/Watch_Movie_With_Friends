@@ -26,6 +26,8 @@ interface IncomingMessage {
 export class RoomManager {
   private readonly connections = new Map<string, WebSocket>();
   private readonly lastSeen = new Map<string, number>();
+  private readonly userTimes = new Map<string, number>();
+  private wasPlayingBeforeInterruption = false;
   private readonly videoState: VideoState = {
     playing: false,
     currentTime: 0,
@@ -104,6 +106,10 @@ export class RoomManager {
       type: "room_state",
       partnerOnline,
       videoState: { ...this.videoState },
+      shouldAutoRecover:
+        partnerOnline &&
+        this.wasPlayingBeforeInterruption &&
+        this.videoState.stopReason !== "pause",
     });
 
     if (partner && partnerOnline) {
@@ -135,6 +141,9 @@ export class RoomManager {
     this.connections.delete(username);
     this.lastSeen.delete(username);
 
+    if (this.videoState.playing) {
+      this.wasPlayingBeforeInterruption = true;
+    }
     this.videoState.playing = false;
     this.videoState.stoppedBy = username;
     this.videoState.stopReason = reason;
@@ -163,6 +172,14 @@ export class RoomManager {
     if (!msg || typeof msg !== "object") return;
 
     this.lastSeen.set(username, Date.now());
+    if (
+      typeof msg.currentTime === "number" &&
+      Number.isFinite(msg.currentTime) &&
+      msg.currentTime >= 0
+    ) {
+      this.userTimes.set(username, msg.currentTime);
+    }
+
     const partner = this.getPartner(username);
     const partnerOnline = partner !== null && this.connections.has(partner);
 
@@ -195,18 +212,37 @@ export class RoomManager {
   private handleVideoEvent(
     username: string,
     partner: string | null,
-    partnerOnline: boolean,
+    partnerOnline: boolOrNever,
     msg: IncomingMessage
   ): void {
-    if (typeof msg.currentTime === "number" && Number.isFinite(msg.currentTime) && msg.currentTime >= 0) {
+    if (
+      typeof msg.currentTime === "number" &&
+      Number.isFinite(msg.currentTime) &&
+      msg.currentTime >= 0
+    ) {
       this.videoState.currentTime = msg.currentTime;
+      this.userTimes.set(username, msg.currentTime);
     }
 
-    if (
-      msg.action === "pause" ||
-      msg.action === "buffering" ||
-      msg.action === "network_offline"
-    ) {
+    if (msg.action === "pause") {
+      this.wasPlayingBeforeInterruption = false;
+      this.videoState.playing = false;
+      this.videoState.stoppedBy = username;
+      this.videoState.stopReason = "pause";
+      if (partner && partnerOnline) {
+        this.sendSafe(partner, {
+          type: "partner_stopped",
+          reason: "pause",
+          currentTime: this.videoState.currentTime,
+        });
+      }
+      return;
+    }
+
+    if (msg.action === "buffering" || msg.action === "network_offline") {
+      if (this.videoState.playing) {
+        this.wasPlayingBeforeInterruption = true;
+      }
       this.videoState.playing = false;
       this.videoState.stoppedBy = username;
       this.videoState.stopReason = msg.action;
@@ -217,6 +253,76 @@ export class RoomManager {
           currentTime: this.videoState.currentTime,
         });
       }
+      return;
+    }
+
+    if (msg.action === "recovered") {
+      if (!partner || !partnerOnline) return;
+      if (!this.wasPlayingBeforeInterruption || this.videoState.stopReason === "pause") {
+        return;
+      }
+
+      const myTime = this.userTimes.get(username) ?? this.videoState.currentTime;
+      const partnerTime = this.userTimes.get(partner) ?? this.videoState.currentTime;
+      const diff = partnerTime - myTime;
+
+      if (diff > 0.75) {
+        // Current user is behind -> auto-play behind user until targetTime
+        this.sendSafe(username, {
+          type: "catch_up",
+          targetTime: partnerTime,
+        });
+        this.sendSafe(partner, {
+          type: "partner_catching_up",
+          targetTime: partnerTime,
+        });
+      } else if (diff < -0.75) {
+        // Partner is behind -> auto-play partner until myTime
+        this.sendSafe(partner, {
+          type: "catch_up",
+          targetTime: myTime,
+        });
+        this.sendSafe(username, {
+          type: "partner_catching_up",
+          targetTime: myTime,
+        });
+      } else {
+        // Already at the same point -> play both immediately
+        const syncTime = Math.max(myTime, partnerTime);
+        this.videoState.playing = true;
+        this.videoState.stoppedBy = null;
+        this.videoState.stopReason = null;
+        this.videoState.currentTime = syncTime;
+        this.sendSafe(username, {
+          type: "video_sync",
+          action: "play",
+          currentTime: syncTime,
+        });
+        this.sendSafe(partner, {
+          type: "video_sync",
+          action: "play",
+          currentTime: syncTime,
+        });
+      }
+      return;
+    }
+
+    if (msg.action === "caught_up") {
+      if (!partner || !partnerOnline) return;
+      const syncTime = this.videoState.currentTime;
+      this.videoState.playing = true;
+      this.videoState.stoppedBy = null;
+      this.videoState.stopReason = null;
+      this.sendSafe(username, {
+        type: "video_sync",
+        action: "play",
+        currentTime: syncTime,
+      });
+      this.sendSafe(partner, {
+        type: "video_sync",
+        action: "play",
+        currentTime: syncTime,
+      });
       return;
     }
 
@@ -231,6 +337,7 @@ export class RoomManager {
         return;
       }
 
+      this.wasPlayingBeforeInterruption = true;
       this.videoState.playing = true;
       this.videoState.stoppedBy = null;
       this.videoState.stopReason = null;
@@ -264,7 +371,9 @@ export class RoomManager {
       ) {
         this.videoState.sourceUrl = trimmed;
         this.videoState.playing = false;
+        this.wasPlayingBeforeInterruption = false;
         this.videoState.currentTime = 0;
+        this.userTimes.clear();
         if (partner && partnerOnline) {
           this.sendSafe(partner, {
             type: "video_sync",
@@ -276,3 +385,5 @@ export class RoomManager {
     }
   }
 }
+
+type boolOrNever = boolean;

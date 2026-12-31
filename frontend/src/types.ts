@@ -35,6 +35,7 @@ export type ServerWsMessage =
       type: "room_state";
       partnerOnline: boolean;
       videoState: VideoState;
+      shouldAutoRecover?: boolean;
     }
   | {
       type: "partner_status";
@@ -44,6 +45,14 @@ export type ServerWsMessage =
       type: "partner_stopped";
       reason: StopReason;
       currentTime: number;
+    }
+  | {
+      type: "catch_up";
+      targetTime: number;
+    }
+  | {
+      type: "partner_catching_up";
+      targetTime: number;
     }
   | {
       type: "video_sync";

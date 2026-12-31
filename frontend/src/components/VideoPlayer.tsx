@@ -126,6 +126,7 @@ export function VideoPlayer({
 
   const partnerOnlineRef = useRef(partnerOnline);
   const isConnectedRef = useRef(isConnected);
+  const isBufferingRef = useRef(false);
   partnerOnlineRef.current = partnerOnline;
   isConnectedRef.current = isConnected;
 
@@ -351,9 +352,22 @@ export function VideoPlayer({
     if (isRemoteUpdateRef.current) return;
     const video = htmlVideoRef.current;
     if (!video || video.paused) return;
+    isBufferingRef.current = true;
     sendMessage({
       type: "video_event",
       action: "buffering",
+      currentTime: video.currentTime,
+    });
+  };
+
+  const handleCanPlay = () => {
+    if (!isBufferingRef.current) return;
+    isBufferingRef.current = false;
+    const video = htmlVideoRef.current;
+    if (!video) return;
+    sendMessage({
+      type: "video_event",
+      action: "recovered",
       currentTime: video.currentTime,
     });
   };
@@ -415,6 +429,7 @@ export function VideoPlayer({
             onPause={handlePause}
             onWaiting={handleBuffering}
             onStalled={handleBuffering}
+            onCanPlay={handleCanPlay}
             onSeeked={handleSeeked}
             onError={handleVideoError}
           />

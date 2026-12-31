@@ -73,10 +73,23 @@ interface WatchRoomProps {
 function WatchRoom({ user, onLogout }: WatchRoomProps) {
   const playerRef = useRef<PlayerHandle | null>(null);
   const isRemoteUpdateRef = useRef(false);
+  const catchUpTimerRef = useRef<number | null>(null);
+  const sendMessageRef = useRef<(payload: Record<string, unknown>) => void>(() => {});
 
   const [partnerOnline, setPartnerOnline] = useState(false);
   const [stopMessage, setStopMessage] = useState<string | null>(null);
   const [syncedSourceUrl, setSyncedSourceUrl] = useState("");
+
+  const clearCatchUpTimer = useCallback(() => {
+    if (catchUpTimerRef.current !== null) {
+      window.clearInterval(catchUpTimerRef.current);
+      catchUpTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearCatchUpTimer();
+  }, [clearCatchUpTimer]);
 
   const applyRemoteVideoUpdate = useCallback((fn: (player: PlayerHandle) => void) => {
     const player = playerRef.current;
@@ -89,11 +102,12 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
   }, []);
 
   const handleLocalOffline = useCallback(() => {
+    clearCatchUpTimer();
     applyRemoteVideoUpdate((player) => {
       player.pause();
     });
     setStopMessage("Your connection stopped — video paused until reconnected");
-  }, [applyRemoteVideoUpdate]);
+  }, [applyRemoteVideoUpdate, clearCatchUpTimer]);
 
   const webrtcSignalRef = useRef<
     ((signalType: "offer" | "answer" | "ice_candidate", data: unknown) => Promise<void>) | null
@@ -107,7 +121,15 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
         if (msg.videoState.sourceUrl) {
           setSyncedSourceUrl(msg.videoState.sourceUrl);
         }
-        if (msg.videoState.stopReason) {
+        if (msg.shouldAutoRecover) {
+          window.setTimeout(() => {
+            sendMessageRef.current({
+              type: "video_event",
+              action: "recovered",
+              currentTime: playerRef.current?.getCurrentTime() ?? 0,
+            });
+          }, 400);
+        } else if (msg.videoState.stopReason) {
           setStopMessage(formatStopMessage(msg.videoState.stopReason));
         } else {
           setStopMessage(null);
@@ -129,13 +151,41 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
       }
 
       if (msg.type === "partner_stopped") {
+        clearCatchUpTimer();
         applyRemoteVideoUpdate((player) => {
           player.pause();
-          if (typeof msg.currentTime === "number") {
-            player.seek(msg.currentTime);
-          }
         });
         setStopMessage(formatStopMessage(msg.reason));
+        return;
+      }
+
+      if (msg.type === "catch_up") {
+        clearCatchUpTimer();
+        const targetTime = msg.targetTime;
+        setStopMessage("Catching up to your partner...");
+        applyRemoteVideoUpdate((player) => {
+          player.play();
+        });
+        catchUpTimerRef.current = window.setInterval(() => {
+          const current = playerRef.current?.getCurrentTime() ?? 0;
+          if (current >= targetTime - 0.3) {
+            clearCatchUpTimer();
+            sendMessageRef.current({
+              type: "video_event",
+              action: "caught_up",
+              currentTime: targetTime,
+            });
+          }
+        }, 250);
+        return;
+      }
+
+      if (msg.type === "partner_catching_up") {
+        clearCatchUpTimer();
+        applyRemoteVideoUpdate((player) => {
+          player.pause();
+        });
+        setStopMessage("Partner is catching up to your timestamp...");
         return;
       }
 
@@ -151,6 +201,7 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
           return;
         }
         if (msg.action === "play") {
+          clearCatchUpTimer();
           setStopMessage(null);
           applyRemoteVideoUpdate((player) => {
             if (typeof msg.currentTime === "number") {
@@ -173,7 +224,10 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
     enabled: true,
     onMessage: handleSocketMessage,
     onLocalOffline: handleLocalOffline,
+    getCurrentTime: () => playerRef.current?.getCurrentTime() ?? 0,
   });
+
+  sendMessageRef.current = sendMessage;
 
   const {
     localVideoRef,
