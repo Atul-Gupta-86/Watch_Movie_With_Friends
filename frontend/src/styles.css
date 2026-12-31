@@ -256,6 +256,10 @@ button:disabled {
   display: block;
 }
 
+.call-video.mirrored {
+  transform: scaleX(-1);
+}
+
 .call-label {
   position: absolute;
   left: 8px;

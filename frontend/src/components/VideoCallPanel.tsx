@@ -38,7 +38,7 @@ export function VideoCallPanel({
       <div className="call-box">
         <video
           ref={localVideoRef}
-          className="call-video"
+          className="call-video mirrored"
           autoPlay
           muted
           playsInline
