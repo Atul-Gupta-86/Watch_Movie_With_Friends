@@ -15,6 +15,7 @@ export function useWebRTC({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const mediaReadyPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
 
@@ -45,8 +46,10 @@ export function useWebRTC({
     }
 
     pc.ontrack = (event) => {
-      if (remoteVideoRef.current && event.streams[0]) {
-        remoteVideoRef.current.srcObject = event.streams[0];
+      const videoEl = remoteVideoRef.current;
+      if (videoEl && event.streams[0]) {
+        videoEl.srcObject = event.streams[0];
+        void videoEl.play().catch(() => {});
       }
     };
 
@@ -60,12 +63,25 @@ export function useWebRTC({
       }
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === "failed") {
+        setMediaError(
+          "Video call connection failed (strict mobile NAT/firewall). Configure a TURN server in ICE_SERVERS_JSON."
+        );
+      } else if (
+        pc.iceConnectionState === "connected" ||
+        pc.iceConnectionState === "completed"
+      ) {
+        setMediaError(null);
+      }
+    };
+
     return pc;
   }, [closePeerConnection, iceServers, sendMessage]);
 
   useEffect(() => {
     let active = true;
-    navigator.mediaDevices
+    const readyPromise = navigator.mediaDevices
       .getUserMedia({ video: true, audio: true })
       .then((stream) => {
         if (!active) {
@@ -75,6 +91,7 @@ export function useWebRTC({
         localStreamRef.current = stream;
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = stream;
+          void localVideoRef.current.play().catch(() => {});
         }
       })
       .catch(() => {
@@ -82,6 +99,8 @@ export function useWebRTC({
           setMediaError("Camera/microphone permission denied or unavailable.");
         }
       });
+
+    mediaReadyPromiseRef.current = readyPromise;
 
     return () => {
       active = false;
@@ -99,6 +118,7 @@ export function useWebRTC({
 
   const startCallOffer = useCallback(async () => {
     if (!partnerOnline) return;
+    await mediaReadyPromiseRef.current;
     const pc = createPeerConnection();
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -112,6 +132,7 @@ export function useWebRTC({
   const handleSignal = useCallback(
     async (signalType: "offer" | "answer" | "ice_candidate", data: unknown) => {
       if (signalType === "offer") {
+        await mediaReadyPromiseRef.current;
         const pc = createPeerConnection();
         await pc.setRemoteDescription(
           new RTCSessionDescription(data as RTCSessionDescriptionInit)
