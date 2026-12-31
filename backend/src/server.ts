@@ -34,10 +34,11 @@ app.use(
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
+        scriptSrc: ["'self'", "https://www.youtube.com", "https://s.ytimg.com"],
         styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", "data:", "blob:"],
+        imgSrc: ["'self'", "data:", "blob:", "https://i.ytimg.com"],
         mediaSrc: ["'self'", "blob:", "https:", "http:"],
+        frameSrc: ["'self'", "https://www.youtube.com", "https://www.youtube-nocookie.com"],
         connectSrc: ["'self'", "ws:", "wss:"],
         objectSrc: ["'none'"],
         frameAncestors: ["'none'"],

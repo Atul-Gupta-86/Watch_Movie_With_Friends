@@ -4,7 +4,7 @@ import { VideoCallPanel } from "./components/VideoCallPanel";
 import { VideoPlayer } from "./components/VideoPlayer";
 import { useRoomSocket } from "./hooks/useRoomSocket";
 import { useWebRTC } from "./hooks/useWebRTC";
-import type { AuthUser, ServerWsMessage, StopReason } from "./types";
+import type { AuthUser, PlayerHandle, ServerWsMessage, StopReason } from "./types";
 
 function formatStopMessage(reason: StopReason): string {
   switch (reason) {
@@ -71,26 +71,26 @@ interface WatchRoomProps {
 }
 
 function WatchRoom({ user, onLogout }: WatchRoomProps) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playerRef = useRef<PlayerHandle | null>(null);
   const isRemoteUpdateRef = useRef(false);
 
   const [partnerOnline, setPartnerOnline] = useState(false);
   const [stopMessage, setStopMessage] = useState<string | null>(null);
   const [syncedSourceUrl, setSyncedSourceUrl] = useState("");
 
-  const applyRemoteVideoUpdate = useCallback((fn: (video: HTMLVideoElement) => void) => {
-    const video = videoRef.current;
-    if (!video) return;
+  const applyRemoteVideoUpdate = useCallback((fn: (player: PlayerHandle) => void) => {
+    const player = playerRef.current;
+    if (!player) return;
     isRemoteUpdateRef.current = true;
-    fn(video);
+    fn(player);
     window.setTimeout(() => {
       isRemoteUpdateRef.current = false;
-    }, 80);
+    }, 200);
   }, []);
 
   const handleLocalOffline = useCallback(() => {
-    applyRemoteVideoUpdate((video) => {
-      if (!video.paused) video.pause();
+    applyRemoteVideoUpdate((player) => {
+      player.pause();
     });
     setStopMessage("Your connection stopped — video paused until reconnected");
   }, [applyRemoteVideoUpdate]);
@@ -129,13 +129,10 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
       }
 
       if (msg.type === "partner_stopped") {
-        applyRemoteVideoUpdate((video) => {
-          if (!video.paused) video.pause();
-          if (
-            typeof msg.currentTime === "number" &&
-            Math.abs(video.currentTime - msg.currentTime) > 0.5
-          ) {
-            video.currentTime = msg.currentTime;
+        applyRemoteVideoUpdate((player) => {
+          player.pause();
+          if (typeof msg.currentTime === "number") {
+            player.seek(msg.currentTime);
           }
         });
         setStopMessage(formatStopMessage(msg.reason));
@@ -148,23 +145,18 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
           return;
         }
         if (msg.action === "seek" && typeof msg.currentTime === "number") {
-          applyRemoteVideoUpdate((video) => {
-            if (Math.abs(video.currentTime - msg.currentTime!) > 0.5) {
-              video.currentTime = msg.currentTime!;
-            }
+          applyRemoteVideoUpdate((player) => {
+            player.seek(msg.currentTime!);
           });
           return;
         }
         if (msg.action === "play") {
           setStopMessage(null);
-          applyRemoteVideoUpdate((video) => {
-            if (
-              typeof msg.currentTime === "number" &&
-              Math.abs(video.currentTime - msg.currentTime) > 0.5
-            ) {
-              video.currentTime = msg.currentTime;
+          applyRemoteVideoUpdate((player) => {
+            if (typeof msg.currentTime === "number") {
+              player.seek(msg.currentTime);
             }
-            void video.play().catch(() => {});
+            player.play();
           });
           return;
         }
@@ -222,7 +214,7 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
 
       <main className="room-grid">
         <VideoPlayer
-          videoRef={videoRef}
+          playerRef={playerRef}
           isRemoteUpdateRef={isRemoteUpdateRef}
           partnerOnline={partnerOnline}
           isConnected={isConnected}

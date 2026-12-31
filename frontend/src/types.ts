@@ -23,6 +23,13 @@ export interface VideoState {
   stopReason: StopReason | null;
 }
 
+export interface PlayerHandle {
+  play: () => void;
+  pause: () => void;
+  seek: (seconds: number) => void;
+  getCurrentTime: () => number;
+}
+
 export type ServerWsMessage =
   | {
       type: "room_state";

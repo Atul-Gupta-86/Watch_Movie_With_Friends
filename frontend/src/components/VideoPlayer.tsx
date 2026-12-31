@@ -1,7 +1,95 @@
-import { ChangeEvent, RefObject, useEffect, useState } from "react";
+import { ChangeEvent, RefObject, useEffect, useRef, useState } from "react";
+import type { PlayerHandle } from "../types";
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        el: HTMLElement | string,
+        options: {
+          host?: string;
+          videoId: string;
+          playerVars?: Record<string, number | string>;
+          events?: {
+            onReady?: (event: { target: YTPlayer }) => void;
+            onStateChange?: (event: { data: number; target: YTPlayer }) => void;
+            onError?: () => void;
+          };
+        }
+      ) => YTPlayer;
+      PlayerState: {
+        ENDED: number;
+        PLAYING: number;
+        PAUSED: number;
+        BUFFERING: number;
+      };
+    };
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+interface YTPlayer {
+  playVideo: () => void;
+  pauseVideo: () => void;
+  seekTo: (seconds: number, allowSeekAhead: boolean) => void;
+  getCurrentTime: () => number;
+  destroy: () => void;
+}
+
+let ytApiPromise: Promise<void> | null = null;
+
+function loadYouTubeIframeApi(): Promise<void> {
+  if (window.YT?.Player) return Promise.resolve();
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise((resolve) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      prev?.();
+      resolve();
+    };
+    const script = document.createElement("script");
+    script.src = "https://www.youtube.com/iframe_api";
+    script.async = true;
+    document.head.appendChild(script);
+  });
+
+  return ytApiPromise;
+}
+
+function extractYouTubeId(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+    let candidate: string | null = null;
+
+    if (host === "youtu.be") {
+      candidate = parsed.pathname.split("/").filter(Boolean)[0] ?? null;
+    } else if (host === "youtube.com" || host === "m.youtube.com") {
+      if (parsed.pathname === "/watch") {
+        candidate = parsed.searchParams.get("v");
+      } else {
+        const parts = parsed.pathname.split("/").filter(Boolean);
+        if (
+          parts.length >= 2 &&
+          (parts[0] === "shorts" || parts[0] === "embed" || parts[0] === "live")
+        ) {
+          candidate = parts[1];
+        }
+      }
+    }
+
+    if (candidate && /^[a-zA-Z0-9_-]{11}$/.test(candidate)) {
+      return candidate;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 interface VideoPlayerProps {
-  videoRef: RefObject<HTMLVideoElement | null>;
+  playerRef: RefObject<PlayerHandle | null>;
   isRemoteUpdateRef: RefObject<boolean>;
   partnerOnline: boolean;
   isConnected: boolean;
@@ -13,7 +101,7 @@ interface VideoPlayerProps {
 }
 
 export function VideoPlayer({
-  videoRef,
+  playerRef,
   isRemoteUpdateRef,
   partnerOnline,
   isConnected,
@@ -23,16 +111,84 @@ export function VideoPlayer({
   sendMessage,
   syncedSourceUrl,
 }: VideoPlayerProps) {
+  const htmlVideoRef = useRef<HTMLVideoElement | null>(null);
+  const ytContainerRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YTPlayer | null>(null);
+
   const [urlInput, setUrlInput] = useState("");
   const [localObjectUrl, setLocalObjectUrl] = useState<string | null>(null);
+  const [youtubeId, setYoutubeId] = useState<string | null>(null);
+
+  const partnerOnlineRef = useRef(partnerOnline);
+  const isConnectedRef = useRef(isConnected);
+  partnerOnlineRef.current = partnerOnline;
+  isConnectedRef.current = isConnected;
+
+  // Expose unified PlayerHandle to App.tsx for both <video> and YouTube IFrame
+  useEffect(() => {
+    playerRef.current = {
+      play: () => {
+        if (youtubeId) {
+          ytPlayerRef.current?.playVideo();
+        } else {
+          void htmlVideoRef.current?.play().catch(() => {});
+        }
+      },
+      pause: () => {
+        if (youtubeId) {
+          ytPlayerRef.current?.pauseVideo();
+        } else if (htmlVideoRef.current && !htmlVideoRef.current.paused) {
+          htmlVideoRef.current.pause();
+        }
+      },
+      seek: (seconds: number) => {
+        if (youtubeId) {
+          const yt = ytPlayerRef.current;
+          if (yt && Math.abs(yt.getCurrentTime() - seconds) > 0.75) {
+            yt.seekTo(seconds, true);
+          }
+        } else if (
+          htmlVideoRef.current &&
+          Math.abs(htmlVideoRef.current.currentTime - seconds) > 0.5
+        ) {
+          htmlVideoRef.current.currentTime = seconds;
+        }
+      },
+      getCurrentTime: () => {
+        if (youtubeId) {
+          return ytPlayerRef.current?.getCurrentTime() ?? 0;
+        }
+        return htmlVideoRef.current?.currentTime ?? 0;
+      },
+    };
+  }, [playerRef, youtubeId]);
+
+  const applySourceUrl = (url: string) => {
+    setLocalObjectUrl(null);
+    onClearStopMessage();
+    const ytId = extractYouTubeId(url);
+    if (ytId) {
+      if (htmlVideoRef.current) {
+        htmlVideoRef.current.removeAttribute("src");
+        htmlVideoRef.current.load();
+      }
+      setYoutubeId(ytId);
+    } else {
+      setYoutubeId(null);
+      if (htmlVideoRef.current) {
+        htmlVideoRef.current.src = url;
+        htmlVideoRef.current.load();
+      }
+    }
+  };
 
   useEffect(() => {
-    if (syncedSourceUrl && videoRef.current) {
-      setLocalObjectUrl(null);
+    if (syncedSourceUrl) {
       setUrlInput(syncedSourceUrl);
-      videoRef.current.src = syncedSourceUrl;
+      applySourceUrl(syncedSourceUrl);
     }
-  }, [syncedSourceUrl, videoRef]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncedSourceUrl]);
 
   useEffect(() => {
     return () => {
@@ -40,30 +196,113 @@ export function VideoPlayer({
     };
   }, [localObjectUrl]);
 
+  // Mount / destroy YouTube IFrame Player when youtubeId changes
+  useEffect(() => {
+    if (!youtubeId) {
+      ytPlayerRef.current?.destroy();
+      ytPlayerRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    void loadYouTubeIframeApi().then(() => {
+      if (cancelled || !ytContainerRef.current || !window.YT?.Player) return;
+      ytPlayerRef.current?.destroy();
+      ytContainerRef.current.innerHTML = "";
+      const mountNode = document.createElement("div");
+      ytContainerRef.current.appendChild(mountNode);
+
+      ytPlayerRef.current = new window.YT.Player(mountNode, {
+        host: "https://www.youtube-nocookie.com",
+        videoId: youtubeId,
+        playerVars: {
+          playsinline: 1,
+          rel: 0,
+          modestbranding: 1,
+        },
+        events: {
+          onStateChange: (event) => {
+            if (isRemoteUpdateRef.current) return;
+            const state = event.data;
+            const currentTime = event.target.getCurrentTime();
+
+            if (state === window.YT?.PlayerState.PLAYING) {
+              if (!isConnectedRef.current || !partnerOnlineRef.current) {
+                isRemoteUpdateRef.current = true;
+                event.target.pauseVideo();
+                window.setTimeout(() => {
+                  isRemoteUpdateRef.current = false;
+                }, 150);
+                onShowStopMessage(
+                  "Your partner's video is stopped (Partner's internet connection stopped)"
+                );
+                return;
+              }
+              onClearStopMessage();
+              sendMessage({
+                type: "video_event",
+                action: "play",
+                currentTime,
+              });
+            } else if (state === window.YT?.PlayerState.PAUSED) {
+              sendMessage({
+                type: "video_event",
+                action: "pause",
+                currentTime,
+              });
+            } else if (state === window.YT?.PlayerState.BUFFERING) {
+              sendMessage({
+                type: "video_event",
+                action: "buffering",
+                currentTime,
+              });
+            }
+          },
+          onError: () => {
+            onShowStopMessage(
+              "This YouTube video could not be embedded (owner disabled embedding or invalid link)."
+            );
+          },
+        },
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      ytPlayerRef.current?.destroy();
+      ytPlayerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [youtubeId]);
+
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !videoRef.current) return;
+    if (!file) return;
     if (localObjectUrl) URL.revokeObjectURL(localObjectUrl);
     const nextUrl = URL.createObjectURL(file);
+    setYoutubeId(null);
     setLocalObjectUrl(nextUrl);
-    videoRef.current.src = nextUrl;
+    onClearStopMessage();
+    if (htmlVideoRef.current) {
+      htmlVideoRef.current.src = nextUrl;
+      htmlVideoRef.current.load();
+    }
   };
 
   const handleLoadUrl = () => {
     const trimmed = urlInput.trim();
-    if (!trimmed || !videoRef.current) return;
+    if (!trimmed) return;
     if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
       onShowStopMessage("Please enter a valid http:// or https:// video URL.");
       return;
     }
-    setLocalObjectUrl(null);
-    videoRef.current.src = trimmed;
+    applySourceUrl(trimmed);
     sendMessage({ type: "video_event", action: "source", url: trimmed });
   };
 
   const handlePlay = () => {
     if (isRemoteUpdateRef.current) return;
-    const video = videoRef.current;
+    const video = htmlVideoRef.current;
     if (!video) return;
     if (!isConnected || !partnerOnline) {
       isRemoteUpdateRef.current = true;
@@ -86,7 +325,7 @@ export function VideoPlayer({
 
   const handlePause = () => {
     if (isRemoteUpdateRef.current) return;
-    const video = videoRef.current;
+    const video = htmlVideoRef.current;
     if (!video) return;
     sendMessage({
       type: "video_event",
@@ -97,7 +336,7 @@ export function VideoPlayer({
 
   const handleBuffering = () => {
     if (isRemoteUpdateRef.current) return;
-    const video = videoRef.current;
+    const video = htmlVideoRef.current;
     if (!video || video.paused) return;
     sendMessage({
       type: "video_event",
@@ -108,13 +347,21 @@ export function VideoPlayer({
 
   const handleSeeked = () => {
     if (isRemoteUpdateRef.current) return;
-    const video = videoRef.current;
+    const video = htmlVideoRef.current;
     if (!video) return;
     sendMessage({
       type: "video_event",
       action: "seek",
       currentTime: video.currentTime,
     });
+  };
+
+  const handleVideoError = () => {
+    const video = htmlVideoRef.current;
+    if (!video || !video.src || youtubeId) return;
+    onShowStopMessage(
+      "Could not load this video URL. Use a YouTube link, direct .mp4/.webm URL, or Load Local Movie."
+    );
   };
 
   return (
@@ -126,7 +373,7 @@ export function VideoPlayer({
         </label>
         <input
           type="url"
-          placeholder="Or paste direct movie URL (https://...)"
+          placeholder="Paste YouTube link or direct .mp4 URL"
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
         />
@@ -137,17 +384,22 @@ export function VideoPlayer({
 
       <div className="video-stage">
         {stopMessage && <div className="stop-banner">{stopMessage}</div>}
-        <video
-          ref={videoRef}
-          className="movie-video"
-          controls
-          playsInline
-          onPlay={handlePlay}
-          onPause={handlePause}
-          onWaiting={handleBuffering}
-          onStalled={handleBuffering}
-          onSeeked={handleSeeked}
-        />
+        {youtubeId ? (
+          <div ref={ytContainerRef} className="youtube-frame" />
+        ) : (
+          <video
+            ref={htmlVideoRef}
+            className="movie-video"
+            controls
+            playsInline
+            onPlay={handlePlay}
+            onPause={handlePause}
+            onWaiting={handleBuffering}
+            onStalled={handleBuffering}
+            onSeeked={handleSeeked}
+            onError={handleVideoError}
+          />
+        )}
       </div>
     </section>
   );
