@@ -101,6 +101,7 @@ interface VideoPlayerProps {
   isConnected: boolean;
   stopMessage: string | null;
   onClearStopMessage: () => void;
+  onLocalPlay: () => void;
   onShowStopMessage: (msg: string) => void;
   sendMessage: (payload: Record<string, unknown>) => void;
   syncedSourceUrl: string;
@@ -114,6 +115,7 @@ export function VideoPlayer({
   isConnected,
   stopMessage,
   onClearStopMessage,
+  onLocalPlay,
   onShowStopMessage,
   sendMessage,
   syncedSourceUrl,
@@ -260,6 +262,7 @@ export function VideoPlayer({
                 return;
               }
               onClearStopMessage();
+              onLocalPlay();
               sendMessage({
                 type: "video_event",
                 action: "play",
@@ -342,6 +345,7 @@ export function VideoPlayer({
       return;
     }
     onClearStopMessage();
+    onLocalPlay();
     sendMessage({
       type: "video_event",
       action: "play",

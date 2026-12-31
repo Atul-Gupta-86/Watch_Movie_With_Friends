@@ -176,11 +176,21 @@ server.on("upgrade", (req, socket, head) => {
   }
 
   const origin = (req.headers.origin ?? "").replace(/\/+$/, "");
-  if (
-    origin &&
-    config.allowedOrigins.length > 0 &&
-    !config.allowedOrigins.includes(origin)
-  ) {
+  let originAllowed = !origin || config.allowedOrigins.length === 0;
+  if (!originAllowed && origin) {
+    if (config.allowedOrigins.includes(origin)) {
+      originAllowed = true;
+    } else {
+      try {
+        if (req.headers.host && new URL(origin).host === req.headers.host) {
+          originAllowed = true;
+        }
+      } catch {
+        originAllowed = false;
+      }
+    }
+  }
+  if (!originAllowed) {
     socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
     socket.destroy();
     return;

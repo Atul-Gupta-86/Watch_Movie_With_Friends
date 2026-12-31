@@ -329,6 +329,9 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
           isConnected={isConnected}
           stopMessage={stopMessage}
           onClearStopMessage={() => setStopMessage(null)}
+          onLocalPlay={() => {
+            shouldBePausedRef.current = false;
+          }}
           onShowStopMessage={(msg) => setStopMessage(msg)}
           sendMessage={sendMessage}
           syncedSourceUrl={syncedSourceUrl}
