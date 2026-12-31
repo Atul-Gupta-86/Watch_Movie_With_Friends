@@ -37,8 +37,12 @@ export function useWebRTC({
     }
   }, []);
 
-  const createPeerConnection = useCallback(() => {
+  const createPeerConnection = useCallback((preservePendingIce = false) => {
+    const savedIce = preservePendingIce ? [...pendingIceRef.current] : [];
     closePeerConnection();
+    if (preservePendingIce) {
+      pendingIceRef.current = savedIce;
+    }
     const pc = new RTCPeerConnection({ iceServers });
     pcRef.current = pc;
 
@@ -79,8 +83,10 @@ export function useWebRTC({
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === "failed") {
         setMediaError(
-          "Video call connection failed (strict mobile NAT/firewall). Configure a TURN server in ICE_SERVERS_JSON."
+          "Video call connection failed (mobile NAT/firewall). Add a TURN server to ICE_SERVERS_JSON on Render."
         );
+      } else if (pc.iceConnectionState === "disconnected") {
+        setMediaError("Video call connection interrupted. Reconnecting...");
       } else if (
         pc.iceConnectionState === "connected" ||
         pc.iceConnectionState === "completed"
@@ -149,7 +155,7 @@ export function useWebRTC({
     async (signalType: "offer" | "answer" | "ice_candidate", data: unknown) => {
       if (signalType === "offer") {
         await mediaReadyPromiseRef.current;
-        const pc = createPeerConnection();
+        const pc = createPeerConnection(true);
         await pc.setRemoteDescription(
           new RTCSessionDescription(data as RTCSessionDescriptionInit)
         );
