@@ -26,7 +26,7 @@ export function VideoCallPanel({
       <div className="call-box">
         <video
           ref={remoteVideoRef}
-          className="call-video"
+          className="call-video mirrored"
           autoPlay
           playsInline
         />
