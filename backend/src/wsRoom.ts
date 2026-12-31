@@ -101,11 +101,16 @@ export class RoomManager {
 
     const partner = this.getPartner(username);
     const partnerOnline = partner !== null && this.connections.has(partner);
+    const latestTime =
+      partner !== null
+        ? (this.userTimes.get(partner) ?? this.videoState.currentTime)
+        : this.videoState.currentTime;
+    this.videoState.currentTime = latestTime;
 
     this.sendSafe(username, {
       type: "room_state",
       partnerOnline,
-      videoState: { ...this.videoState },
+      videoState: { ...this.videoState, currentTime: latestTime },
       shouldAutoRecover:
         partnerOnline &&
         this.wasPlayingBeforeInterruption &&

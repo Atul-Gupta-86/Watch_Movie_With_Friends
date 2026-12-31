@@ -15,6 +15,9 @@ export function useWebRTC({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const partnerOnlineRef = useRef(partnerOnline);
+  partnerOnlineRef.current = partnerOnline;
   const mediaReadyPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
@@ -43,12 +46,22 @@ export function useWebRTC({
       for (const track of localStreamRef.current.getTracks()) {
         pc.addTrack(track, localStreamRef.current);
       }
+    } else {
+      pc.addTransceiver("video", { direction: "recvonly" });
+      pc.addTransceiver("audio", { direction: "recvonly" });
     }
 
+    remoteStreamRef.current = new MediaStream();
     pc.ontrack = (event) => {
       const videoEl = remoteVideoRef.current;
-      if (videoEl && event.streams[0]) {
-        videoEl.srcObject = event.streams[0];
+      const stream = event.streams[0] ?? remoteStreamRef.current;
+      if (!event.streams[0] && remoteStreamRef.current) {
+        remoteStreamRef.current.addTrack(event.track);
+      }
+      if (videoEl && stream) {
+        if (videoEl.srcObject !== stream) {
+          videoEl.srcObject = stream;
+        }
         void videoEl.play().catch(() => {});
       }
     };
@@ -117,17 +130,20 @@ export function useWebRTC({
   }, [partnerOnline, closePeerConnection]);
 
   const startCallOffer = useCallback(async () => {
-    if (!partnerOnline) return;
     await mediaReadyPromiseRef.current;
+    if (!partnerOnlineRef.current) return;
     const pc = createPeerConnection();
-    const offer = await pc.createOffer();
+    const offer = await pc.createOffer({
+      offerToReceiveAudio: true,
+      offerToReceiveVideo: true,
+    });
     await pc.setLocalDescription(offer);
     sendMessage({
       type: "webrtc_signal",
       signalType: "offer",
       data: offer,
     });
-  }, [createPeerConnection, partnerOnline, sendMessage]);
+  }, [createPeerConnection, sendMessage]);
 
   const handleSignal = useCallback(
     async (signalType: "offer" | "answer" | "ice_candidate", data: unknown) => {

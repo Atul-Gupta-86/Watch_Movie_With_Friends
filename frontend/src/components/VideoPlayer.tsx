@@ -95,6 +95,7 @@ function extractYouTubeId(rawUrl: string): string | null {
 
 interface VideoPlayerProps {
   playerRef: RefObject<PlayerHandle | null>;
+  pendingSeekRef: RefObject<number | null>;
   isRemoteUpdateRef: RefObject<boolean>;
   partnerOnline: boolean;
   isConnected: boolean;
@@ -107,6 +108,7 @@ interface VideoPlayerProps {
 
 export function VideoPlayer({
   playerRef,
+  pendingSeekRef,
   isRemoteUpdateRef,
   partnerOnline,
   isConnected,
@@ -230,6 +232,16 @@ export function VideoPlayer({
             origin: window.location.origin,
           },
           events: {
+          onReady: (event) => {
+            if (pendingSeekRef.current !== null && pendingSeekRef.current > 0) {
+              isRemoteUpdateRef.current = true;
+              event.target.seekTo(pendingSeekRef.current, true);
+              pendingSeekRef.current = null;
+              window.setTimeout(() => {
+                isRemoteUpdateRef.current = false;
+              }, 600);
+            }
+          },
           onStateChange: (event) => {
             if (isRemoteUpdateRef.current) return;
             const state = event.data;
@@ -383,6 +395,19 @@ export function VideoPlayer({
     });
   };
 
+  const handleLoadedMetadata = () => {
+    const video = htmlVideoRef.current;
+    if (!video) return;
+    if (pendingSeekRef.current !== null && pendingSeekRef.current > 0) {
+      isRemoteUpdateRef.current = true;
+      video.currentTime = pendingSeekRef.current;
+      pendingSeekRef.current = null;
+      window.setTimeout(() => {
+        isRemoteUpdateRef.current = false;
+      }, 600);
+    }
+  };
+
   const handleVideoError = () => {
     const video = htmlVideoRef.current;
     if (!video || !video.src || youtubeId) return;
@@ -430,6 +455,7 @@ export function VideoPlayer({
             onWaiting={handleBuffering}
             onStalled={handleBuffering}
             onCanPlay={handleCanPlay}
+            onLoadedMetadata={handleLoadedMetadata}
             onSeeked={handleSeeked}
             onError={handleVideoError}
           />

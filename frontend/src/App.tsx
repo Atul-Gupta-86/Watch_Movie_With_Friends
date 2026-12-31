@@ -72,6 +72,7 @@ interface WatchRoomProps {
 
 function WatchRoom({ user, onLogout }: WatchRoomProps) {
   const playerRef = useRef<PlayerHandle | null>(null);
+  const pendingSeekRef = useRef<number | null>(null);
   const isRemoteUpdateRef = useRef(false);
   const remoteTimerRef = useRef<number | null>(null);
   const shouldBePausedRef = useRef(false);
@@ -145,6 +146,12 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
         setPartnerOnline(msg.partnerOnline);
         if (msg.videoState.sourceUrl) {
           setSyncedSourceUrl(msg.videoState.sourceUrl);
+        }
+        if (msg.videoState.currentTime > 0) {
+          pendingSeekRef.current = msg.videoState.currentTime;
+          applyRemoteVideoUpdate((player) => {
+            player.seek(msg.videoState.currentTime);
+          });
         }
         if (msg.shouldAutoRecover) {
           shouldBePausedRef.current = false;
@@ -314,6 +321,7 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
       <main className="room-grid">
         <VideoPlayer
           playerRef={playerRef}
+          pendingSeekRef={pendingSeekRef}
           isRemoteUpdateRef={isRemoteUpdateRef}
           partnerOnline={partnerOnline}
           isConnected={isConnected}
