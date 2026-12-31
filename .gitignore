@@ -1,0 +1,17 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Dependencies & build artifacts
+node_modules/
+dist/
+backend/dist/
+frontend/dist/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

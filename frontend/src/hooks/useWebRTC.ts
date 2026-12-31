@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { IceServer } from "../types";
+
+interface UseWebRTCOptions {
+  iceServers: IceServer[];
+  partnerOnline: boolean;
+  sendMessage: (payload: Record<string, unknown>) => void;
+}
+
+export function useWebRTC({
+  iceServers,
+  partnerOnline,
+  sendMessage,
+}: UseWebRTCOptions) {
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+
+  const [micMuted, setMicMuted] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+
+  const closePeerConnection = useCallback(() => {
+    if (pcRef.current) {
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    pendingIceRef.current = [];
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = null;
+    }
+  }, []);
+
+  const createPeerConnection = useCallback(() => {
+    closePeerConnection();
+    const pc = new RTCPeerConnection({ iceServers });
+    pcRef.current = pc;
+
+    if (localStreamRef.current) {
+      for (const track of localStreamRef.current.getTracks()) {
+        pc.addTrack(track, localStreamRef.current);
+      }
+    }
+
+    pc.ontrack = (event) => {
+      if (remoteVideoRef.current && event.streams[0]) {
+        remoteVideoRef.current.srcObject = event.streams[0];
+      }
+    };
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        sendMessage({
+          type: "webrtc_signal",
+          signalType: "ice_candidate",
+          data: event.candidate.toJSON(),
+        });
+      }
+    };
+
+    return pc;
+  }, [closePeerConnection, iceServers, sendMessage]);
+
+  useEffect(() => {
+    let active = true;
+    navigator.mediaDevices
+      .getUserMedia({ video: true, audio: true })
+      .then((stream) => {
+        if (!active) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        localStreamRef.current = stream;
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = stream;
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setMediaError("Camera/microphone permission denied or unavailable.");
+        }
+      });
+
+    return () => {
+      active = false;
+      closePeerConnection();
+      localStreamRef.current?.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    };
+  }, [closePeerConnection]);
+
+  useEffect(() => {
+    if (!partnerOnline) {
+      closePeerConnection();
+    }
+  }, [partnerOnline, closePeerConnection]);
+
+  const startCallOffer = useCallback(async () => {
+    if (!partnerOnline) return;
+    const pc = createPeerConnection();
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    sendMessage({
+      type: "webrtc_signal",
+      signalType: "offer",
+      data: offer,
+    });
+  }, [createPeerConnection, partnerOnline, sendMessage]);
+
+  const handleSignal = useCallback(
+    async (signalType: "offer" | "answer" | "ice_candidate", data: unknown) => {
+      if (signalType === "offer") {
+        const pc = createPeerConnection();
+        await pc.setRemoteDescription(
+          new RTCSessionDescription(data as RTCSessionDescriptionInit)
+        );
+        for (const cand of pendingIceRef.current) {
+          await pc.addIceCandidate(new RTCIceCandidate(cand));
+        }
+        pendingIceRef.current = [];
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        sendMessage({
+          type: "webrtc_signal",
+          signalType: "answer",
+          data: answer,
+        });
+        return;
+      }
+
+      if (signalType === "answer") {
+        const pc = pcRef.current;
+        if (pc) {
+          await pc.setRemoteDescription(
+            new RTCSessionDescription(data as RTCSessionDescriptionInit)
+          );
+          for (const cand of pendingIceRef.current) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          }
+          pendingIceRef.current = [];
+        }
+        return;
+      }
+
+      if (signalType === "ice_candidate" && data) {
+        const cand = data as RTCIceCandidateInit;
+        const pc = pcRef.current;
+        if (pc && pc.remoteDescription) {
+          await pc.addIceCandidate(new RTCIceCandidate(cand));
+        } else {
+          pendingIceRef.current.push(cand);
+        }
+      }
+    },
+    [createPeerConnection, sendMessage]
+  );
+
+  const toggleMic = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const nextMuted = !micMuted;
+    stream.getAudioTracks().forEach((track) => {
+      track.enabled = !nextMuted;
+    });
+    setMicMuted(nextMuted);
+  }, [micMuted]);
+
+  const toggleVideo = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const nextMuted = !videoMuted;
+    stream.getVideoTracks().forEach((track) => {
+      track.enabled = !nextMuted;
+    });
+    setVideoMuted(nextMuted);
+  }, [videoMuted]);
+
+  return {
+    localVideoRef,
+    remoteVideoRef,
+    micMuted,
+    videoMuted,
+    mediaError,
+    toggleMic,
+    toggleVideo,
+    startCallOffer,
+    handleSignal,
+  };
+}
