@@ -73,6 +73,8 @@ interface WatchRoomProps {
 function WatchRoom({ user, onLogout }: WatchRoomProps) {
   const playerRef = useRef<PlayerHandle | null>(null);
   const isRemoteUpdateRef = useRef(false);
+  const remoteTimerRef = useRef<number | null>(null);
+  const shouldBePausedRef = useRef(false);
   const catchUpTimerRef = useRef<number | null>(null);
   const sendMessageRef = useRef<(payload: Record<string, unknown>) => void>(() => {});
 
@@ -88,21 +90,44 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
   }, []);
 
   useEffect(() => {
-    return () => clearCatchUpTimer();
+    const watchdog = window.setInterval(() => {
+      if (shouldBePausedRef.current && playerRef.current) {
+        isRemoteUpdateRef.current = true;
+        playerRef.current.pause();
+        if (remoteTimerRef.current !== null) {
+          window.clearTimeout(remoteTimerRef.current);
+        }
+        remoteTimerRef.current = window.setTimeout(() => {
+          isRemoteUpdateRef.current = false;
+        }, 400);
+      }
+    }, 500);
+
+    return () => {
+      window.clearInterval(watchdog);
+      clearCatchUpTimer();
+      if (remoteTimerRef.current !== null) {
+        window.clearTimeout(remoteTimerRef.current);
+      }
+    };
   }, [clearCatchUpTimer]);
 
   const applyRemoteVideoUpdate = useCallback((fn: (player: PlayerHandle) => void) => {
     const player = playerRef.current;
     if (!player) return;
     isRemoteUpdateRef.current = true;
+    if (remoteTimerRef.current !== null) {
+      window.clearTimeout(remoteTimerRef.current);
+    }
     fn(player);
-    window.setTimeout(() => {
+    remoteTimerRef.current = window.setTimeout(() => {
       isRemoteUpdateRef.current = false;
-    }, 200);
+    }, 600);
   }, []);
 
   const handleLocalOffline = useCallback(() => {
     clearCatchUpTimer();
+    shouldBePausedRef.current = true;
     applyRemoteVideoUpdate((player) => {
       player.pause();
     });
@@ -122,6 +147,7 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
           setSyncedSourceUrl(msg.videoState.sourceUrl);
         }
         if (msg.shouldAutoRecover) {
+          shouldBePausedRef.current = false;
           window.setTimeout(() => {
             sendMessageRef.current({
               type: "video_event",
@@ -129,9 +155,20 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
               currentTime: playerRef.current?.getCurrentTime() ?? 0,
             });
           }, 400);
+        } else if (!msg.partnerOnline) {
+          shouldBePausedRef.current = true;
+          applyRemoteVideoUpdate((player) => player.pause());
+          setStopMessage(
+            msg.videoState.stopReason
+              ? formatStopMessage(msg.videoState.stopReason)
+              : "Waiting for partner to connect..."
+          );
         } else if (msg.videoState.stopReason) {
+          shouldBePausedRef.current = true;
+          applyRemoteVideoUpdate((player) => player.pause());
           setStopMessage(formatStopMessage(msg.videoState.stopReason));
         } else {
+          shouldBePausedRef.current = false;
           setStopMessage(null);
         }
         if (msg.partnerOnline) {
@@ -145,13 +182,18 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
       if (msg.type === "partner_status") {
         setPartnerOnline(msg.online);
         if (msg.online) {
+          shouldBePausedRef.current = false;
           setStopMessage(null);
+        } else {
+          shouldBePausedRef.current = true;
+          applyRemoteVideoUpdate((player) => player.pause());
         }
         return;
       }
 
       if (msg.type === "partner_stopped") {
         clearCatchUpTimer();
+        shouldBePausedRef.current = true;
         applyRemoteVideoUpdate((player) => {
           player.pause();
         });
@@ -161,6 +203,7 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
 
       if (msg.type === "catch_up") {
         clearCatchUpTimer();
+        shouldBePausedRef.current = false;
         const targetTime = msg.targetTime;
         setStopMessage("Catching up to your partner...");
         applyRemoteVideoUpdate((player) => {
@@ -182,6 +225,7 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
 
       if (msg.type === "partner_catching_up") {
         clearCatchUpTimer();
+        shouldBePausedRef.current = true;
         applyRemoteVideoUpdate((player) => {
           player.pause();
         });
@@ -202,6 +246,7 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
         }
         if (msg.action === "play") {
           clearCatchUpTimer();
+          shouldBePausedRef.current = false;
           setStopMessage(null);
           applyRemoteVideoUpdate((player) => {
             if (typeof msg.currentTime === "number") {

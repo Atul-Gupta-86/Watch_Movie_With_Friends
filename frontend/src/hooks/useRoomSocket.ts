@@ -8,6 +8,10 @@ interface UseRoomSocketOptions {
   getCurrentTime?: () => number;
 }
 
+const HEARTBEAT_INTERVAL_MS = 1500;
+const HEARTBEAT_ACK_TIMEOUT_MS = 4500;
+const RECONNECT_DELAY_MS = 2000;
+
 export function useRoomSocket({
   enabled,
   onMessage,
@@ -37,29 +41,61 @@ export function useRoomSocket({
     let closedByCleanup = false;
     let reconnectTimer: number | null = null;
     let heartbeatTimer: number | null = null;
+    let lastAckAt = Date.now();
+
+    const clearTimers = () => {
+      if (heartbeatTimer !== null) {
+        window.clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
 
     const connect = () => {
       if (closedByCleanup) return;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
       wsRef.current = ws;
 
       ws.onopen = () => {
+        lastAckAt = Date.now();
         setIsConnected(true);
         if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
+
         heartbeatTimer = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                type: "heartbeat",
-                currentTime: getCurrentTimeRef.current?.() ?? 0,
-              })
-            );
+          if (ws.readyState !== WebSocket.OPEN) return;
+
+          // Detect silent internet drop when OS hasn't closed the TCP socket yet
+          if (Date.now() - lastAckAt > HEARTBEAT_ACK_TIMEOUT_MS) {
+            setIsConnected(false);
+            onLocalOfflineRef.current();
+            try {
+              ws.close(4000, "Heartbeat ack timeout");
+            } catch {
+              // Ignore
+            }
+            return;
           }
-        }, 2000);
+
+          ws.send(
+            JSON.stringify({
+              type: "heartbeat",
+              currentTime: getCurrentTimeRef.current?.() ?? 0,
+            })
+          );
+        }, HEARTBEAT_INTERVAL_MS);
       };
 
       ws.onmessage = (event) => {
+        lastAckAt = Date.now();
         try {
           const parsed = JSON.parse(String(event.data)) as ServerWsMessage;
           onMessageRef.current(parsed);
@@ -76,19 +112,28 @@ export function useRoomSocket({
         }
         onLocalOfflineRef.current();
         if (!closedByCleanup) {
-          reconnectTimer = window.setTimeout(connect, 2500);
+          reconnectTimer = window.setTimeout(connect, RECONNECT_DELAY_MS);
         }
       };
 
       ws.onerror = () => {
-        ws.close();
+        try {
+          ws.close();
+        } catch {
+          // Ignore
+        }
       };
     };
 
     const handleBrowserOffline = () => {
+      setIsConnected(false);
       sendMessage({ type: "video_event", action: "network_offline" });
       onLocalOfflineRef.current();
-      wsRef.current?.close();
+      try {
+        wsRef.current?.close();
+      } catch {
+        // Ignore
+      }
     };
 
     const handleBrowserOnline = () => {
@@ -105,8 +150,7 @@ export function useRoomSocket({
       closedByCleanup = true;
       window.removeEventListener("offline", handleBrowserOffline);
       window.removeEventListener("online", handleBrowserOnline);
-      if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      clearTimers();
       wsRef.current?.close();
       wsRef.current = null;
     };

@@ -39,7 +39,7 @@ export class RoomManager {
 
   constructor(
     private readonly allowedUsers: Set<string>,
-    private readonly heartbeatTimeoutMs = 5000
+    private readonly heartbeatTimeoutMs = 4000
   ) {}
 
   startHeartbeatMonitor(): void {
@@ -59,7 +59,7 @@ export class RoomManager {
           this.handleDisconnect(username, "connection_lost");
         }
       }
-    }, 1500);
+    }, 1000);
   }
 
   stopHeartbeatMonitor(): void {
@@ -116,6 +116,7 @@ export class RoomManager {
       this.sendSafe(partner, {
         type: "partner_status",
         online: true,
+        stopReason: this.videoState.stopReason,
       });
     }
 
