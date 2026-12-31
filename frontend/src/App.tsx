@@ -287,6 +287,8 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
     micMuted,
     videoMuted,
     mediaError,
+    needsTapToPlay,
+    resumeRemotePlayback,
     toggleMic,
     toggleVideo,
     startCallOffer,
@@ -339,6 +341,8 @@ function WatchRoom({ user, onLogout }: WatchRoomProps) {
           micMuted={micMuted}
           videoMuted={videoMuted}
           mediaError={mediaError}
+          needsTapToPlay={needsTapToPlay}
+          onResumeRemote={resumeRemotePlayback}
           onToggleMic={toggleMic}
           onToggleVideo={toggleVideo}
         />

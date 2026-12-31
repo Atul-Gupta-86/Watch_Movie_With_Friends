@@ -7,6 +7,40 @@ interface UseWebRTCOptions {
   sendMessage: (payload: Record<string, unknown>) => void;
 }
 
+async function acquireLocalStream(): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Camera/microphone requires a secure HTTPS connection.");
+  }
+
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: "user",
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+      },
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+  } catch {
+    // Fallback for devices that reject constrained video or have no camera
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: true,
+      });
+    } catch {
+      return await navigator.mediaDevices.getUserMedia({
+        video: false,
+        audio: true,
+      });
+    }
+  }
+}
+
 export function useWebRTC({
   iceServers,
   partnerOnline,
@@ -25,6 +59,7 @@ export function useWebRTC({
   const [micMuted, setMicMuted] = useState(false);
   const [videoMuted, setVideoMuted] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
 
   const closePeerConnection = useCallback(() => {
     if (pcRef.current) {
@@ -32,76 +67,93 @@ export function useWebRTC({
       pcRef.current = null;
     }
     pendingIceRef.current = [];
+    setNeedsTapToPlay(false);
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = null;
     }
   }, []);
 
-  const createPeerConnection = useCallback((preservePendingIce = false) => {
-    const savedIce = preservePendingIce ? [...pendingIceRef.current] : [];
-    closePeerConnection();
-    if (preservePendingIce) {
-      pendingIceRef.current = savedIce;
-    }
-    const pc = new RTCPeerConnection({ iceServers });
-    pcRef.current = pc;
-
-    if (localStreamRef.current) {
-      for (const track of localStreamRef.current.getTracks()) {
-        pc.addTrack(track, localStreamRef.current);
+  const createPeerConnection = useCallback(
+    (preservePendingIce = false) => {
+      const savedIce = preservePendingIce ? [...pendingIceRef.current] : [];
+      closePeerConnection();
+      if (preservePendingIce) {
+        pendingIceRef.current = savedIce;
       }
-    } else {
-      pc.addTransceiver("video", { direction: "recvonly" });
-      pc.addTransceiver("audio", { direction: "recvonly" });
-    }
 
-    remoteStreamRef.current = new MediaStream();
-    pc.ontrack = (event) => {
-      const videoEl = remoteVideoRef.current;
-      const stream = event.streams[0] ?? remoteStreamRef.current;
-      if (!event.streams[0] && remoteStreamRef.current) {
-        remoteStreamRef.current.addTrack(event.track);
-      }
-      if (videoEl && stream) {
-        if (videoEl.srcObject !== stream) {
-          videoEl.srcObject = stream;
+      const pc = new RTCPeerConnection({
+        iceServers,
+        iceCandidatePoolSize: 10,
+      });
+      pcRef.current = pc;
+
+      const stream = localStreamRef.current;
+      const hasVideo = (stream?.getVideoTracks().length ?? 0) > 0;
+      const hasAudio = (stream?.getAudioTracks().length ?? 0) > 0;
+
+      if (stream) {
+        for (const track of stream.getTracks()) {
+          pc.addTrack(track, stream);
         }
-        void videoEl.play().catch(() => {});
       }
-    };
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        sendMessage({
-          type: "webrtc_signal",
-          signalType: "ice_candidate",
-          data: event.candidate.toJSON(),
-        });
+      if (!hasVideo) {
+        pc.addTransceiver("video", { direction: "recvonly" });
       }
-    };
-
-    pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === "failed") {
-        setMediaError(
-          "Video call connection failed (mobile NAT/firewall). Add a TURN server to ICE_SERVERS_JSON on Render."
-        );
-      } else if (pc.iceConnectionState === "disconnected") {
-        setMediaError("Video call connection interrupted. Reconnecting...");
-      } else if (
-        pc.iceConnectionState === "connected" ||
-        pc.iceConnectionState === "completed"
-      ) {
-        setMediaError(null);
+      if (!hasAudio) {
+        pc.addTransceiver("audio", { direction: "recvonly" });
       }
-    };
 
-    return pc;
-  }, [closePeerConnection, iceServers, sendMessage]);
+      remoteStreamRef.current = new MediaStream();
+      pc.ontrack = (event) => {
+        const videoEl = remoteVideoRef.current;
+        const targetStream = event.streams[0] ?? remoteStreamRef.current;
+        if (!event.streams[0] && remoteStreamRef.current) {
+          remoteStreamRef.current.addTrack(event.track);
+        }
+        if (videoEl && targetStream) {
+          if (videoEl.srcObject !== targetStream) {
+            videoEl.srcObject = targetStream;
+          }
+          void videoEl
+            .play()
+            .then(() => setNeedsTapToPlay(false))
+            .catch(() => setNeedsTapToPlay(true));
+        }
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          sendMessage({
+            type: "webrtc_signal",
+            signalType: "ice_candidate",
+            data: event.candidate.toJSON(),
+          });
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === "failed") {
+          setMediaError(
+            "Video call blocked by network/NAT. Add a TURN server to ICE_SERVERS_JSON on Render for cross-network mobile calls."
+          );
+        } else if (pc.iceConnectionState === "disconnected") {
+          setMediaError("Video call connection interrupted. Reconnecting...");
+        } else if (
+          pc.iceConnectionState === "connected" ||
+          pc.iceConnectionState === "completed"
+        ) {
+          setMediaError(null);
+        }
+      };
+
+      return pc;
+    },
+    [closePeerConnection, iceServers, sendMessage]
+  );
 
   useEffect(() => {
     let active = true;
-    const readyPromise = navigator.mediaDevices
-      .getUserMedia({ video: true, audio: true })
+    const readyPromise = acquireLocalStream()
       .then((stream) => {
         if (!active) {
           stream.getTracks().forEach((t) => t.stop());
@@ -113,9 +165,13 @@ export function useWebRTC({
           void localVideoRef.current.play().catch(() => {});
         }
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (active) {
-          setMediaError("Camera/microphone permission denied or unavailable.");
+          setMediaError(
+            err instanceof Error
+              ? err.message
+              : "Camera/microphone permission denied or unavailable."
+          );
         }
       });
 
@@ -200,6 +256,15 @@ export function useWebRTC({
     [createPeerConnection, sendMessage]
   );
 
+  const resumeRemotePlayback = useCallback(() => {
+    const videoEl = remoteVideoRef.current;
+    if (!videoEl) return;
+    void videoEl
+      .play()
+      .then(() => setNeedsTapToPlay(false))
+      .catch(() => {});
+  }, []);
+
   const toggleMic = useCallback(() => {
     const stream = localStreamRef.current;
     if (!stream) return;
@@ -226,6 +291,8 @@ export function useWebRTC({
     micMuted,
     videoMuted,
     mediaError,
+    needsTapToPlay,
+    resumeRemotePlayback,
     toggleMic,
     toggleVideo,
     startCallOffer,

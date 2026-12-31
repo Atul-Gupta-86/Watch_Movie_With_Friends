@@ -7,6 +7,8 @@ interface VideoCallPanelProps {
   micMuted: boolean;
   videoMuted: boolean;
   mediaError: string | null;
+  needsTapToPlay: boolean;
+  onResumeRemote: () => void;
   onToggleMic: () => void;
   onToggleVideo: () => void;
 }
@@ -18,6 +20,8 @@ export function VideoCallPanel({
   micMuted,
   videoMuted,
   mediaError,
+  needsTapToPlay,
+  onResumeRemote,
   onToggleMic,
   onToggleVideo,
 }: VideoCallPanelProps) {
@@ -33,6 +37,16 @@ export function VideoCallPanel({
         <span className="call-label">
           {partnerOnline ? "Partner" : "Partner offline"}
         </span>
+        {needsTapToPlay && (
+          <button
+            type="button"
+            className="primary"
+            style={{ position: "absolute", top: 8, right: 8, width: "auto" }}
+            onClick={onResumeRemote}
+          >
+            Tap to play call
+          </button>
+        )}
       </div>
 
       <div className="call-box">
