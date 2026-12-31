@@ -7,7 +7,8 @@ declare global {
       Player: new (
         el: HTMLElement | string,
         options: {
-          host?: string;
+          width?: string | number;
+          height?: string | number;
           videoId: string;
           playerVars?: Record<string, number | string>;
           events?: {
@@ -42,7 +43,7 @@ function loadYouTubeIframeApi(): Promise<void> {
   if (window.YT?.Player) return Promise.resolve();
   if (ytApiPromise) return ytApiPromise;
 
-  ytApiPromise = new Promise((resolve) => {
+  ytApiPromise = new Promise((resolve, reject) => {
     const prev = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       prev?.();
@@ -51,6 +52,10 @@ function loadYouTubeIframeApi(): Promise<void> {
     const script = document.createElement("script");
     script.src = "https://www.youtube.com/iframe_api";
     script.async = true;
+    script.onerror = () => {
+      ytApiPromise = null;
+      reject(new Error("Failed to load YouTube IFrame API"));
+    };
     document.head.appendChild(script);
   });
 
@@ -205,22 +210,25 @@ export function VideoPlayer({
     }
 
     let cancelled = false;
-    void loadYouTubeIframeApi().then(() => {
-      if (cancelled || !ytContainerRef.current || !window.YT?.Player) return;
-      ytPlayerRef.current?.destroy();
-      ytContainerRef.current.innerHTML = "";
-      const mountNode = document.createElement("div");
-      ytContainerRef.current.appendChild(mountNode);
+    void loadYouTubeIframeApi()
+      .then(() => {
+        if (cancelled || !ytContainerRef.current || !window.YT?.Player) return;
+        ytPlayerRef.current?.destroy();
+        ytContainerRef.current.innerHTML = "";
+        const mountNode = document.createElement("div");
+        ytContainerRef.current.appendChild(mountNode);
 
-      ytPlayerRef.current = new window.YT.Player(mountNode, {
-        host: "https://www.youtube-nocookie.com",
-        videoId: youtubeId,
-        playerVars: {
-          playsinline: 1,
-          rel: 0,
-          modestbranding: 1,
-        },
-        events: {
+        ytPlayerRef.current = new window.YT.Player(mountNode, {
+          width: "100%",
+          height: "100%",
+          videoId: youtubeId,
+          playerVars: {
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            origin: window.location.origin,
+          },
+          events: {
           onStateChange: (event) => {
             if (isRemoteUpdateRef.current) return;
             const state = event.data;
@@ -265,7 +273,12 @@ export function VideoPlayer({
           },
         },
       });
-    });
+    })
+      .catch(() => {
+        if (!cancelled) {
+          onShowStopMessage("Could not load YouTube player script.");
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -376,6 +389,12 @@ export function VideoPlayer({
           placeholder="Paste YouTube link or direct .mp4 URL"
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              handleLoadUrl();
+            }
+          }}
         />
         <button type="button" onClick={handleLoadUrl}>
           Load URL

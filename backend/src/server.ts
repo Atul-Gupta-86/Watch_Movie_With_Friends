@@ -45,7 +45,7 @@ app.use(
         baseUri: ["'self'"],
       },
     },
-    referrerPolicy: { policy: "no-referrer" },
+    referrerPolicy: { policy: "strict-origin-when-cross-origin" },
     frameguard: { action: "deny" },
     hsts: config.cookieSecure
       ? { maxAge: 31536000, includeSubDomains: true }
